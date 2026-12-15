@@ -48,7 +48,6 @@ const BASIC_AUTH: &str = "Firefox holds the navigation on its HTTP auth prompt (
 const PRINT: &str = "Firefox's print dialog holds the page's script until it closes, so the click that called print() never returns; headless Chromium returns at once";
 const MEDIA: &str = "media emulation";
 const TOUCH: &str = "touch emulation";
-const RESPONSE_STATUS: &str = "Firefox on the Windows runner omits PerformanceNavigationTiming.responseStatus for a successful navigation; Chromium exposes the HTTP status";
 // Unsupported, by protocol: Chromium's Log domain reports failed resource loads, WebDriver BiDi has no such entries;
 // BiDi can't stop a running script (CDP has Runtime.terminateExecution); Firefox 160's BiDi has no media type,
 // prefers-* or touch emulation.
@@ -58,7 +57,6 @@ pub fn known() -> Vec<KnownDivergence> {
     use Kind::{Engine, Unsupported};
     let unsupported = |what: &str| json!([format!("The browser rejected every setting: {}", what)]);
     vec![
-        d("app", "goto", "/result/status", Engine(RESPONSE_STATUS), json!(200), absent()),
         d("dialogs", "leave-guarded", "/result/dialogs/0/message", Engine(BEFOREUNLOAD), json!(""), json!("This page is asking you to confirm that you want to leave — information you’ve entered may not be saved.")),
         d("network", "stop", "/result/exchanges/7/failure", Engine(ABORT_CODES), json!("net::ERR_ABORTED"), json!("NS_BINDING_ABORTED")),
         d("console", "entries", "/result/entries/2/text", Engine(ERROR_TEXT), json!("errored Error: boom\n    at http://PRIMARY/console:14:34"), json!("errored Error: boom")),
