@@ -22,6 +22,8 @@ let current: PageStatus | undefined
 let completing: string | undefined
 let host: HTMLElement | undefined
 let root: ShadowRoot | undefined
+let cursorHost: HTMLElement | undefined
+let cursorRoot: ShadowRoot | undefined
 /** The blue edge around the page while the card shows: a plain fixed element, not in the top layer. */
 let edge: HTMLElement | undefined
 let observer: MutationObserver | undefined
@@ -35,6 +37,21 @@ if (!(globalThis as Loaded).__opencodeBrowserPageStatus) {
     // changed just because an agent is using it, so a site's decoy frames stay exactly where the site put them.
     if (message.action === "evict-extension-frames") {
       sendResponse({ removed: evictForeignFrames(document) })
+      return
+    }
+    if (message.action === "cursor.hide") {
+      removeCursor()
+      return
+    }
+    if (message.action === "cursor.move") {
+      if (
+        "x" in message &&
+        typeof message.x === "number" &&
+        Number.isFinite(message.x) &&
+        "y" in message &&
+        typeof message.y === "number" &&
+        Number.isFinite(message.y)
+      ) showCursor(message.x, message.y, "pressed" in message && message.pressed === true)
       return
     }
     if (message.action === "page-status.clear") return clear()
@@ -392,6 +409,64 @@ function evictForeignFrames(root: Node): number {
   return sweep(isPasswordManagerHost, false)
 }
 
+/**
+ * Draws the agent's CDP mouse position inside the page. Chrome's debugger API dispatches page input but does not move
+ * the operating-system pointer, so this isolated-world overlay gives the user a stable, visible pointer while Browse
+ * is driving the tab. It lives in a closed shadow root and the top layer, and never intercepts page input.
+ */
+function showCursor(x: number, y: number, pressed: boolean) {
+  if (!document.documentElement) return
+  if (!cursorHost || !cursorRoot) {
+    cursorHost = document.createElement("div")
+    cursorHost.setAttribute("popover", "manual")
+    cursorRoot = cursorHost.attachShadow({ mode: "closed" })
+    cursorRoot.innerHTML = `<style>
+      :host { all: initial !important; display: block !important; position: fixed !important; inset: 0 !important;
+        width: 100vw !important; height: 100vh !important; margin: 0 !important; padding: 0 !important;
+        border: 0 !important; overflow: visible !important; background: transparent !important;
+        pointer-events: none !important; z-index: 2147483647 !important; }
+      #pointer { position: absolute; left: 0; top: 0; width: 28px; height: 36px;
+        pointer-events: none; will-change: transform; }
+      #halo { position: absolute; left: -9px; top: -9px; width: 48px; height: 48px; border-radius: 50%;
+        background: radial-gradient(circle, rgba(48,139,255,.34) 0%, rgba(48,139,255,.18) 42%, rgba(48,139,255,0) 74%);
+        opacity: .95; transition: transform .12s ease, opacity .12s ease; }
+      #pointer[data-pressed="true"] #halo { opacity: 1; transform: scale(1.22); }
+      svg { position: absolute; left: 0; top: 0; width: 27px; height: 36px; overflow: visible;
+        filter: drop-shadow(0 1px 1px rgba(0,0,0,.55)); }
+      @media (prefers-reduced-motion: reduce) { #halo { transition: none; } }
+    </style>
+    <div id="pointer"><div id="halo"></div>
+      <svg viewBox="0 0 28 36" aria-hidden="true">
+        <path d="M2 1 L2 28 L9.2 21 L14.2 32 L19.2 29.5 L14.2 18.5 L26 18 Z"
+          fill="#111318" stroke="#fff" stroke-width="2" stroke-linejoin="round"/>
+        <path d="M2 1 L2 28 L9.2 21 L14.2 32 L19.2 29.5 L14.2 18.5 L26 18 Z"
+          fill="none" stroke="rgba(0,0,0,.72)" stroke-width=".65" stroke-linejoin="round"/>
+      </svg>
+    </div>`
+    document.documentElement.append(cursorHost)
+  }
+  const pointer = cursorRoot.getElementById("pointer")
+  if (!pointer) return
+  pointer.style.transform = `translate3d(${x}px, ${y}px, 0)`
+  pointer.dataset.pressed = String(pressed)
+  try {
+    if (!cursorHost.matches(":popover-open")) cursorHost.showPopover()
+  } catch {
+    // The cursor is still present in the document if another top-layer element prevents opening the popover.
+  }
+}
+
+function removeCursor() {
+  try {
+    if (cursorHost?.matches(":popover-open")) cursorHost.hidePopover()
+  } catch {
+    // The host may already have been removed by a document navigation.
+  }
+  cursorHost?.remove()
+  cursorHost = undefined
+  cursorRoot = undefined
+}
+
 function create() {
   edge = document.createElement("div")
   edge.attachShadow({ mode: "closed" }).innerHTML = `<style>${EDGE_STYLE}</style><div id="vignette"></div>`
@@ -436,6 +511,7 @@ function removeHost() {
 function clear() {
   current = undefined
   completing = undefined
+  removeCursor()
   observer?.disconnect()
   observer = undefined
   watchTopLayer(false)

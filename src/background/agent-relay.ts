@@ -389,6 +389,8 @@ export function createAgentRelay(input: { changed: (state: AgentRelayState) => v
       ctx.send({ method: "debugger.detached", params: { tabId, reason, sessionId } })
       return
     }
+    // A root debugger detach ends the visible mouse session, including user-canceled and unexpected detaches.
+    void PageScripts.send(tabId, { action: "cursor.hide" })
     if (reason === "target_closed") {
       void debuggerOps.recover(tabId, reason)
       return
