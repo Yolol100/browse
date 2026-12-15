@@ -190,6 +190,7 @@ export function createRelayCommands(
       case "debugger.detach": {
         const tabId = number(params, "tabId")
         ctx.forget(tabId)
+        void PageScripts.send(tabId, { action: "cursor.hide" })
         await DebuggerHub.detach(tabId)
         // A released agent tab stays as it is: grouped and tracked, so the idle-cleanup setting (never, or a
         // number of minutes) decides when it closes. Any other detach finishes with the tab.

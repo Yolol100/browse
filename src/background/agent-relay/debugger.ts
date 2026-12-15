@@ -153,7 +153,22 @@ export function createRelayDebugger(
         )
       })
     try {
-      return await call()
+      const result = await call()
+      if (
+        method === "Input.dispatchMouseEvent" &&
+        typeof cdpParams?.x === "number" &&
+        Number.isFinite(cdpParams.x) &&
+        typeof cdpParams?.y === "number" &&
+        Number.isFinite(cdpParams.y)
+      ) {
+        void PageScripts.send(tabId, {
+          action: "cursor.move",
+          x: cdpParams.x,
+          y: cdpParams.y,
+          pressed: cdpParams.type === "mousePressed",
+        })
+      }
+      return result
     } catch (error) {
       if (sessionId === undefined && navigateUrl !== undefined && DETACHED_COMMAND.test(text(error))) return navigateDetached(tabId, error)
       const foreign = FOREIGN_FRAME.test(text(error))
