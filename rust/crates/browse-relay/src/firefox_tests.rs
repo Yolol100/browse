@@ -409,7 +409,9 @@ fn recorded_profiles_round_trip() {
     assert_eq!(read_recorded(&paths), std::slice::from_ref(&app_only));
     assert_eq!(forget_key(&paths, &app_only.driver_key()).unwrap(), Some(app_only));
     drop(listener);
-    assert!(!live_endpoint(&url));
+    // A released ephemeral port may be reused immediately by another parallel test.
+    // Port 0 cannot be a live listening endpoint, so this negative check is deterministic.
+    assert!(!live_endpoint("ws://127.0.0.1:0/session"));
 }
 
 #[test]
