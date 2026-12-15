@@ -511,6 +511,7 @@ function removeHost() {
 function clear() {
   current = undefined
   completing = undefined
+  removeCursor()
   observer?.disconnect()
   observer = undefined
   watchTopLayer(false)
