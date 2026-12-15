@@ -328,6 +328,35 @@ describe("handoff card", () => {
   })
 })
 
+describe("visible agent cursor", () => {
+  test("shows the pointer at the agent mouse position with click feedback", () => {
+    expect(ask({ action: "cursor.move", x: 120, y: 240, pressed: false })).toBeUndefined()
+    const cursorHost = document.documentElement.children.find(
+      (child) => child instanceof Element && child.getAttribute("popover") === "manual",
+    ) as Element | undefined
+    expect(cursorHost?.popoverOpen).toBe(true)
+    const cursor = shadows.at(-1)!
+    const pointer = cursor.getElementById("pointer")!
+    expect((pointer.style as unknown as { transform: string }).transform).toBe("translate3d(120px, 240px, 0)")
+    expect(pointer.dataset.pressed).toBe("false")
+
+    ask({ action: "cursor.move", x: 340, y: 180, pressed: true })
+    expect((pointer.style as unknown as { transform: string }).transform).toBe("translate3d(340px, 180px, 0)")
+    expect(pointer.dataset.pressed).toBe("true")
+  })
+
+  test("removes the visible pointer when the agent detaches", () => {
+    ask({ action: "cursor.move", x: 42, y: 84, pressed: false })
+    expect(document.documentElement.children.some(
+      (child) => child instanceof Element && child.getAttribute("popover") === "manual",
+    )).toBe(true)
+    ask({ action: "cursor.hide" })
+    expect(document.documentElement.children.some(
+      (child) => child instanceof Element && child.getAttribute("popover") === "manual",
+    )).toBe(false)
+  })
+})
+
 describe("edge", () => {
   test("the blue edge is drawn outside the top layer, and goes with the card", () => {
     waitFor()
