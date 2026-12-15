@@ -355,6 +355,17 @@ describe("visible agent cursor", () => {
       (child) => child instanceof Element && child.getAttribute("popover") === "manual",
     )).toBe(false)
   })
+
+  test("clearing page status also removes a cursor left by a finished session", () => {
+    ask({ action: "cursor.move", x: 84, y: 42, pressed: false })
+    expect(document.documentElement.children.some(
+      (child) => child instanceof Element && child.getAttribute("popover") === "manual",
+    )).toBe(true)
+    ask({ action: "page-status.clear" })
+    expect(document.documentElement.children.some(
+      (child) => child instanceof Element && child.getAttribute("popover") === "manual",
+    )).toBe(false)
+  })
 })
 
 describe("edge", () => {
