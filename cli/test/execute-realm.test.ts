@@ -10,6 +10,8 @@ import { handleRelayProcessFault } from "../src/relay/process-guard.ts"
 import { legacyDataRoot } from "../src/setup/legacy.ts"
 import { nodeRealmRunner, values, type NodeOutcome } from "./support/node-realm.ts"
 
+// These fixtures exercise the private-file policy; use a restrictive umask regardless of host defaults.
+const previousUmask = process.umask(0o077)
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "browse-realm-"))
 const home = path.join(scratch, "home")
 let previousHome: string | undefined
@@ -23,6 +25,7 @@ afterAll(() => {
   if (previousHome === undefined) delete process.env.OPENCODE_BROWSER_HOME
   else process.env.OPENCODE_BROWSER_HOME = previousHome
   fs.rmSync(scratch, { recursive: true, force: true })
+  process.umask(previousUmask)
 })
 
 /** Runs `body` as an async function in a fresh realm with `host` as its only argument. */
@@ -570,10 +573,10 @@ describe("execute file access", () => {
         .toThrow(/inside browse's own files/)
 
       const unrelated = path.join(xdg, "unrelated.txt")
-      fs.writeFileSync(unrelated, "fine")
+      fs.writeFileSync(unrelated, "fine", { mode: 0o600 })
       expect(assertExecuteFilePath(unrelated, "files.read")).toBe(fs.realpathSync(unrelated))
       const sibling = path.join(realBin, "other-tool")
-      fs.writeFileSync(sibling, "fine")
+      fs.writeFileSync(sibling, "fine", { mode: 0o600 })
       expect(assertExecuteFilePath(sibling, "files.read")).toBe(fs.realpathSync(sibling))
     } finally {
       for (const name of names) {
