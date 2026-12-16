@@ -343,6 +343,11 @@ describe("visible agent cursor", () => {
     ask({ action: "cursor.move", x: 340, y: 180, pressed: true })
     expect((pointer.style as unknown as { transform: string }).transform).toBe("translate3d(340px, 180px, 0)")
     expect(pointer.dataset.pressed).toBe("true")
+    ask({ action: "cursor.move", x: 340, y: 180, pressed: false })
+    ask({ action: "cursor.click" })
+    expect(pointer.dataset.clicked).toBe("true")
+    ask({ action: "cursor.type" })
+    expect(pointer.dataset.typing).toBe("true")
   })
 
   test("removes the visible pointer when the agent detaches", () => {

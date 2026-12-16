@@ -24,6 +24,8 @@ let host: HTMLElement | undefined
 let root: ShadowRoot | undefined
 let cursorHost: HTMLElement | undefined
 let cursorRoot: ShadowRoot | undefined
+let typingTimer: ReturnType<typeof setTimeout> | undefined
+let clickTimer: ReturnType<typeof setTimeout> | undefined
 /** The blue edge around the page while the card shows: a plain fixed element, not in the top layer. */
 let edge: HTMLElement | undefined
 let observer: MutationObserver | undefined
@@ -52,6 +54,14 @@ if (!(globalThis as Loaded).__opencodeBrowserPageStatus) {
         typeof message.y === "number" &&
         Number.isFinite(message.y)
       ) showCursor(message.x, message.y, "pressed" in message && message.pressed === true)
+      return
+    }
+    if (message.action === "cursor.click") {
+      showClick()
+      return
+    }
+    if (message.action === "cursor.type") {
+      showTyping()
       return
     }
     if (message.action === "page-status.clear") return clear()
@@ -426,16 +436,23 @@ function showCursor(x: number, y: number, pressed: boolean) {
         border: 0 !important; overflow: visible !important; background: transparent !important;
         pointer-events: none !important; z-index: 2147483647 !important; }
       #pointer { position: absolute; left: 0; top: 0; width: 28px; height: 36px;
-        pointer-events: none; will-change: transform; }
+        pointer-events: none; will-change: transform; transition: transform 70ms linear; }
       #halo { position: absolute; left: -9px; top: -9px; width: 48px; height: 48px; border-radius: 50%;
-        background: radial-gradient(circle, rgba(48,139,255,.34) 0%, rgba(48,139,255,.18) 42%, rgba(48,139,255,0) 74%);
+        background: radial-gradient(circle, rgba(48,139,255,.38) 0%, rgba(48,139,255,.20) 42%, rgba(48,139,255,0) 74%);
         opacity: .95; transition: transform .12s ease, opacity .12s ease; }
       #pointer[data-pressed="true"] #halo { opacity: 1; transform: scale(1.22); }
+      #pointer[data-clicked="true"] #halo { animation: clickPulse 360ms ease-out; }
+      #typing { position: absolute; left: 27px; top: 20px; padding: 2px 6px; border-radius: 9px;
+        background: rgba(37,99,235,.94); color: white; font: 600 10px/14px system-ui, sans-serif;
+        opacity: 0; transform: translateY(3px); transition: opacity .12s ease, transform .12s ease;
+        white-space: nowrap; box-shadow: 0 2px 8px rgba(0,0,0,.24); }
+      #pointer[data-typing="true"] #typing { opacity: 1; transform: translateY(0); }
+      @keyframes clickPulse { 0% { opacity: .65; transform: scale(.82); } 100% { opacity: 1; transform: scale(1.22); } }
       svg { position: absolute; left: 0; top: 0; width: 27px; height: 36px; overflow: visible;
         filter: drop-shadow(0 1px 1px rgba(0,0,0,.55)); }
       @media (prefers-reduced-motion: reduce) { #halo { transition: none; } }
     </style>
-    <div id="pointer"><div id="halo"></div>
+    <div id="pointer"><div id="halo"></div><span id="typing" aria-hidden="true">Typing</span>
       <svg viewBox="0 0 28 36" aria-hidden="true">
         <path d="M2 1 L2 28 L9.2 21 L14.2 32 L19.2 29.5 L14.2 18.5 L26 18 Z"
           fill="#111318" stroke="#fff" stroke-width="2" stroke-linejoin="round"/>
@@ -456,7 +473,33 @@ function showCursor(x: number, y: number, pressed: boolean) {
   }
 }
 
+function showClick() {
+  const pointer = cursorRoot?.getElementById("pointer")
+  if (!pointer) return
+  pointer.dataset.clicked = "true"
+  if (clickTimer !== undefined) clearTimeout(clickTimer)
+  clickTimer = setTimeout(() => {
+    if (cursorRoot?.getElementById("pointer") === pointer) pointer.dataset.clicked = "false"
+    clickTimer = undefined
+  }, 360)
+}
+
+function showTyping() {
+  const pointer = cursorRoot?.getElementById("pointer")
+  if (!pointer) return
+  pointer.dataset.typing = "true"
+  if (typingTimer !== undefined) clearTimeout(typingTimer)
+  typingTimer = setTimeout(() => {
+    if (cursorRoot?.getElementById("pointer") === pointer) pointer.dataset.typing = "false"
+    typingTimer = undefined
+  }, 1000)
+}
+
 function removeCursor() {
+  if (typingTimer !== undefined) clearTimeout(typingTimer)
+  if (clickTimer !== undefined) clearTimeout(clickTimer)
+  typingTimer = undefined
+  clickTimer = undefined
   try {
     if (cursorHost?.matches(":popover-open")) cursorHost.hidePopover()
   } catch {

@@ -87,6 +87,41 @@ chrome.tabs.onUpdated.addListener((_tabId, change, tab) => {
 void chrome.action.setBadgeBackgroundColor({ color: BADGE_COLORS.default })
 void chrome.action.setBadgeTextColor?.({ color: "#ffffff" })
 
+/** Cursor glyph shown in the extension action while an agent owns a tab. */
+let cursorActionImage: { 16: ImageData; 32: ImageData } | undefined
+function activeCursorIcon() {
+  if (cursorActionImage) return cursorActionImage
+  const render = (size: number) => {
+    const canvas = new OffscreenCanvas(size, size)
+    const context = canvas.getContext("2d")
+    if (!context) throw new Error("Could not render cursor action icon")
+    context.scale(size / 32, size / 32)
+    const glow = context.createRadialGradient(12, 13, 1, 12, 13, 15)
+    glow.addColorStop(0, "rgba(37,99,235,.58)")
+    glow.addColorStop(1, "rgba(37,99,235,0)")
+    context.fillStyle = glow
+    context.fillRect(0, 0, 32, 32)
+    context.beginPath()
+    context.moveTo(4, 2)
+    context.lineTo(4, 27)
+    context.lineTo(11, 20)
+    context.lineTo(16, 30)
+    context.lineTo(21, 27)
+    context.lineTo(16, 17)
+    context.lineTo(27, 17)
+    context.closePath()
+    context.fillStyle = "#111318"
+    context.strokeStyle = "#ffffff"
+    context.lineWidth = 1.5
+    context.lineJoin = "round"
+    context.fill()
+    context.stroke()
+    return context.getImageData(0, 0, size, size)
+  }
+  cursorActionImage = { 16: render(16), 32: render(32) }
+  return cursorActionImage
+}
+
 /** The toolbar badge shows the agents' state for a tab they use: ON, RUN while one works, WAIT for the user. */
 async function updateBadges(tabs?: chrome.tabs.Tab[]) {
   const targets = tabs ?? (await chrome.tabs.query({}))
@@ -98,6 +133,11 @@ async function updateBadges(tabs?: chrome.tabs.Tab[]) {
       await chrome.action
         .setBadgeBackgroundColor({ tabId: tab.id, color: BADGE_COLORS[badge?.text ?? ""] ?? BADGE_COLORS.default })
         .catch(() => undefined)
+      if (badge) {
+        await chrome.action.setIcon({ tabId: tab.id, imageData: activeCursorIcon() }).catch(() => undefined)
+      } else {
+        await chrome.action.setIcon({ tabId: tab.id, path: { 16: "icons/icon-16.png", 32: "icons/icon-32.png" } }).catch(() => undefined)
+      }
       await chrome.action
         .setTitle({ tabId: tab.id, title: badge?.title ?? "OpenCode Browse · Click to let agents use this tab" })
         .catch(() => undefined)
