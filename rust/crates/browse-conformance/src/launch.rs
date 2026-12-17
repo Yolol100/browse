@@ -331,7 +331,12 @@ async fn launch_chromium(binary: PathBuf, shell: bool) -> anyhow::Result<Launche
         "--window-size=1000,800",
     ]);
     #[cfg(target_os = "linux")]
-    command.arg("--no-sandbox");
+    {
+        command.arg("--no-sandbox");
+        // CI/desktop wrappers can leak an invalid session-bus address into headless Chromium.
+        // Chromium must not inherit a malformed DBUS_SESSION_BUS_ADDRESS from the test runner.
+        command.env_remove("DBUS_SESSION_BUS_ADDRESS");
+    }
     // Without these a macOS Chromium can wait on the login keychain before it opens its DevTools port.
     #[cfg(target_os = "macos")]
     command.args(["--use-mock-keychain", "--password-store=basic"]);
