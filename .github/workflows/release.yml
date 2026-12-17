@@ -296,8 +296,21 @@ jobs:
           cp "target/$TRIPLE/release/$exe" "$RUNNER_TEMP/out/$BUILD/$exe"
           ls -l "$RUNNER_TEMP/out/$BUILD/$exe"
 
+      # An Intel macOS runner can cross-compile arm64, but cannot execute the resulting binary.
+      - name: Verify macOS ARM64 architecture
+        if: matrix.build == 'darwin-arm64'
+        env:
+          BUILD: ${{ matrix.build }}
+        run: |
+          binary="$RUNNER_TEMP/out/$BUILD/browse"
+          file "$binary"
+          lipo -info "$binary"
+          file "$binary" | grep -Eq 'Mach-O.*arm64'
+          lipo -archs "$binary" | grep -Eq '(^| )arm64($| )'
+          if lipo -archs "$binary" | grep -Eq '(^| )x86_64($| )'; then echo '::error::Unexpected x86_64 slice'; exit 1; fi
+
       - name: Run it
-        if: matrix.run
+        if: matrix.run && matrix.build != 'darwin-arm64'
         env:
           BUILD: ${{ matrix.build }}
         run: |
