@@ -211,9 +211,11 @@ export function createAgentRelay(input: { changed: (state: AgentRelayState) => v
     for (const [tabId] of running) {
       const tab = await chrome.tabs.get(tabId).catch(() => undefined)
       if (tab?.windowId !== windowId) continue
-      if (!UserControl.pause(tabId)) continue
+      if (!UserControl.pause(tabId, windowId)) continue
       paused ??= new Set<number>()
       paused.add(tabId)
+      // Publish the window index immediately with the per-tab gate; toolbar return must not race persistence.
+      pausedByWindow.set(windowId, paused)
       ctx.badges.set(tabId, { text: "WAIT", title: "You have control. Click Browse to return control after a sensitive action is paused." })
       ctx.log.add("user.takeover", { tabId, ...(sourceTabId === undefined ? {} : { sourceTabId }), kind })
     }
@@ -224,7 +226,16 @@ export function createAgentRelay(input: { changed: (state: AgentRelayState) => v
         ctx.badges.set(sourceTabId, { text: "WAIT", title: "You are in control. Click Browse to return control to the agent." })
       }
     }
-    if (paused?.size) ctx.badgesChanged()
+    if (paused?.size) {
+      await UserControl.persistWindowState({
+        windowId,
+        sourceTabId: sourceTabId ?? sourceTabByWindow.get(windowId) ?? [...paused][0]!,
+        pausedTabIds: [...paused],
+        explicitReturnTabIds: [...paused].filter((tabId) => UserControl.requiresExplicitReturn(tabId)),
+        updatedAt: Date.now(),
+      })
+      ctx.badgesChanged()
+    }
     return Boolean(paused?.size)
   }
 
@@ -267,18 +278,31 @@ export function createAgentRelay(input: { changed: (state: AgentRelayState) => v
       if (sourceTab !== undefined) {
         ctx.badges.set(sourceTab, { text: "WAIT", title: "You are in control. Click Browse to return control to the agent." })
       }
+      await UserControl.persistWindowState({
+        windowId,
+        sourceTabId: sourceTab ?? [...remaining][0]!,
+        pausedTabIds: [...remaining],
+        explicitReturnTabIds: [...remaining].filter((tabId) => UserControl.requiresExplicitReturn(tabId)),
+        updatedAt: Date.now(),
+      })
     } else {
       pausedByWindow.delete(windowId)
       const sourceTab = sourceTabByWindow.get(windowId)
       sourceTabByWindow.delete(windowId)
       if (sourceTab !== undefined && !paused.has(sourceTab)) ctx.badges.delete(sourceTab)
+      await UserControl.clearWindowState(windowId)
     }
     ctx.badgesChanged()
   }
 
   const returnControl = (windowId: number): boolean => {
-    const paused = pausedByWindow.get(windowId)
-    if (!paused?.size) return false
+    let paused = pausedByWindow.get(windowId)
+    if (!paused?.size) {
+      const recovered = UserControl.pausedTabsInWindow(windowId)
+      if (!recovered.length) return false
+      paused = new Set(recovered)
+      pausedByWindow.set(windowId, paused)
+    }
     const sourceTabId = sourceTabByWindow.get(windowId) ?? [...paused][0]!
     void resumeWindow(windowId, sourceTabId, true).catch((error: unknown) => {
       ctx.log.add("user.control.return.error", { windowId, error: text(error) })
@@ -598,7 +622,39 @@ export function createAgentRelay(input: { changed: (state: AgentRelayState) => v
   chrome.storage.onChanged.addListener(handshake.onPairingStorageChanged)
   installPopupAdoption(ctx, { countShared: grouping.countShared })
   void chrome.alarms.create(ALARM, { periodInMinutes: extensionReconnectAlarmPeriodMs / 60_000 })
-  void DebuggerHub.restore()
+  void UserControl.restoreDurableState()
+    .then(async (restored) => {
+      for (const state of restored) {
+        const existing = await chrome.windows.get(state.windowId).catch(() => undefined)
+        if (!existing) {
+          await UserControl.clearWindowState(state.windowId)
+          continue
+        }
+        const validTabs: number[] = []
+        for (const tabId of state.pausedTabIds) {
+          const tab = await chrome.tabs.get(tabId).catch(() => undefined)
+          if (tab?.windowId !== state.windowId) continue
+          validTabs.push(tabId)
+          pausedByWindow.set(state.windowId, new Set([...(pausedByWindow.get(state.windowId) ?? []), tabId]))
+          ctx.badges.set(tabId, { text: "WAIT", title: "Recovered after browser/worker restart. Click Browse to return control safely." })
+        }
+        if (validTabs.length) {
+          sourceTabByWindow.set(state.windowId, state.sourceTabId)
+          ctx.badges.set(state.sourceTabId, { text: "WAIT", title: "Recovered human ownership. Click Browse to return control to the agent." })
+          await UserControl.persistWindowState({
+            ...state,
+            pausedTabIds: validTabs,
+            explicitReturnTabIds: validTabs,
+            updatedAt: Date.now(),
+          })
+          ctx.log.add("user.control.recovered", { windowId: state.windowId, pausedTabs: validTabs.length })
+        } else {
+          await UserControl.clearWindowState(state.windowId)
+        }
+      }
+      ctx.badgesChanged()
+    })
+    .then(() => DebuggerHub.restore())
     .then(async () => {
       DebuggerHub.attachedTabs().forEach((tabId) => ctx.relayTabs.add(tabId))
       // Tabs the previous worker was opening for an agent when it stopped (never tracked, or tracked but never

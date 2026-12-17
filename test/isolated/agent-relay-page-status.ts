@@ -1,6 +1,7 @@
 import { beforeEach, expect, test } from "bun:test"
 import { installChrome, settle, type StubEvent } from "../chrome-stub"
 import { installFakeRelaySocket } from "../relay-stub"
+import * as UserControl from "../../src/background/user-control"
 
 // A tab another extension's frame detaches the debugger from: the relay keeps the tab, the extension forgets it, and a
 // handoff started afterwards must still show its card on the next page. Run by ../isolated.test.ts in a process of its
@@ -132,7 +133,8 @@ test("human takeover pauses an agent command; idle resumes reads but side effect
   expect(relay.runtimeMessage({
     action: "user.activity", token: watch.token, sequence: 3, kind: "pointerdown",
   }, sender, () => {})).toBe(false)
-  await settle()
+  await until(() => UserControl.isPaused(agentTabId))
+  await new Promise((resolve) => setTimeout(resolve, 5))
   const inputId = nextCommand++
   socket().deliver({
     id: inputId,
@@ -140,6 +142,7 @@ test("human takeover pauses an agent command; idle resumes reads but side effect
     params: { tabId: agentTabId, method: "Input.dispatchMouseEvent", params: { type: "mousePressed", x: 10, y: 10 } },
   })
   await settle()
+  await until(() => UserControl.requiresExplicitReturn(agentTabId))
   expect(socket().received.some((message) => message.id === inputId)).toBe(false)
   expect(relay.runtimeMessage({
     action: "user.idle", token: watch.token, sequence: 4,
@@ -147,7 +150,9 @@ test("human takeover pauses an agent command; idle resumes reads but side effect
   await settle()
   expect(socket().received.some((message) => message.id === inputId)).toBe(false)
 
-  expect(relay.returnControl(window.id)).toBe(true)
+  const returned = relay.returnControl(window.id)
+  expect(returned).toBe(true)
+  await new Promise((resolve) => setTimeout(resolve, 20))
   await until(() => socket().received.some((message) => message.id === inputId))
   expect(socket().received.find((message) => message.id === inputId)?.error).toBeUndefined()
 })

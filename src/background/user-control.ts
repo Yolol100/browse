@@ -3,6 +3,7 @@
  * A paused command stays pending and resumes only after the content script reports an idle window.
  */
 const pausedTabs = new Set<number>()
+const pausedWindowByTab = new Map<number, number>()
 const explicitReturnTabs = new Set<number>()
 const waiters = new Map<number, Set<() => void>>()
 const programmaticFocusUntil = new Map<number, number>()
@@ -44,14 +45,20 @@ export function endWatch(windowId: number, token?: string): { tabId: number; tok
   return current
 }
 
-export function pause(tabId: number): boolean {
+export function pause(tabId: number, windowId?: number): boolean {
   if (pausedTabs.has(tabId)) return false
   pausedTabs.add(tabId)
+  if (windowId !== undefined) pausedWindowByTab.set(tabId, windowId)
   return true
+}
+
+export function pausedTabsInWindow(windowId: number): number[] {
+  return [...pausedTabs].filter((tabId) => pausedWindowByTab.get(tabId) === windowId)
 }
 
 export function resume(tabId: number): boolean {
   if (!pausedTabs.delete(tabId)) return false
+  pausedWindowByTab.delete(tabId)
   explicitReturnTabs.delete(tabId)
   const pending = waiters.get(tabId)
   waiters.delete(tabId)
@@ -105,6 +112,7 @@ export function isProgrammaticFocus(windowId: number, now = Date.now()): boolean
 
 export function forget(tabId: number): { windowId: number; token: string } | undefined {
   resume(tabId)
+  pausedWindowByTab.delete(tabId)
   for (const [windowId, watch] of watchesByWindow) {
     if (watch.tabId === tabId) {
       watchesByWindow.delete(windowId)
@@ -136,4 +144,71 @@ const AUTO_RESUME_READ_ONLY_PREFIXES = [
 /** Only explicitly read-only CDP commands may resume automatically after the user goes idle. */
 export function canAutoResumeCommand(method: string): boolean {
   return AUTO_RESUME_READ_ONLY_PREFIXES.some((prefix) => method.startsWith(prefix))
+}
+
+/**
+ * Durable takeover checkpoint. A worker/browser restart must never silently release a human-owned tab.
+ * Only tab/window ids and a control-state enum are stored; page content and credentials are never persisted.
+ */
+const DURABLE_STATE_KEY = "browseUserControlStateV1"
+export type DurableWindowState = {
+  windowId: number
+  sourceTabId: number
+  pausedTabIds: number[]
+  explicitReturnTabIds: number[]
+  updatedAt: number
+}
+type DurableState = { version: 1; windows: DurableWindowState[] }
+
+let durableState: DurableState = { version: 1, windows: [] }
+let durableReady: Promise<void> | undefined
+
+export function restoreDurableState(): Promise<DurableWindowState[]> {
+  durableReady ??= (async () => {
+    const stored = await chrome.storage.local.get(DURABLE_STATE_KEY)
+    const value = stored[DURABLE_STATE_KEY] as DurableState | undefined
+    if (!value || value.version !== 1 || !Array.isArray(value.windows)) return
+    durableState = {
+      version: 1,
+      windows: value.windows.filter((item) =>
+        Number.isSafeInteger(item.windowId) &&
+        Number.isSafeInteger(item.sourceTabId) &&
+        Array.isArray(item.pausedTabIds) &&
+        item.pausedTabIds.every(Number.isSafeInteger) &&
+        Array.isArray(item.explicitReturnTabIds) &&
+        item.explicitReturnTabIds.every(Number.isSafeInteger) &&
+        Number.isFinite(item.updatedAt) &&
+        Date.now() - item.updatedAt < 7 * 24 * 60 * 60 * 1000
+      ),
+    }
+  })()
+  return durableReady.then(() => {
+    for (const window of durableState.windows) {
+      for (const tabId of window.pausedTabIds) {
+        pausedTabs.add(tabId)
+        pausedWindowByTab.set(tabId, window.windowId)
+        // A restarted worker cannot know whether an in-flight action completed; require explicit human return.
+        explicitReturnTabs.add(tabId)
+      }
+    }
+    return structuredClone(durableState.windows)
+  })
+}
+
+export async function persistWindowState(state: DurableWindowState): Promise<void> {
+  await restoreDurableState()
+  durableState = {
+    version: 1,
+    windows: [
+      ...durableState.windows.filter((item) => item.windowId !== state.windowId),
+      { ...state, pausedTabIds: [...new Set(state.pausedTabIds)], explicitReturnTabIds: [...new Set(state.explicitReturnTabIds)] },
+    ],
+  }
+  await chrome.storage.local.set({ [DURABLE_STATE_KEY]: durableState })
+}
+
+export async function clearWindowState(windowId: number): Promise<void> {
+  await restoreDurableState()
+  durableState = { version: 1, windows: durableState.windows.filter((item) => item.windowId !== windowId) }
+  await chrome.storage.local.set({ [DURABLE_STATE_KEY]: durableState })
 }
