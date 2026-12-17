@@ -109,7 +109,7 @@ jobs:
   tag:
     name: Tag
     needs: plan
-    if: needs.plan.outputs.mode == 'stable'
+    if: ${{ github.repository == 'anomalyco/browse' && needs.plan.outputs.mode == 'stable' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     environment: release
@@ -470,7 +470,7 @@ jobs:
   sign-macos:
     name: Sign the macOS binaries (optional)
     needs: [plan, build-binaries]
-    if: ${{ !cancelled() && needs.build-binaries.result == 'success' && vars.MACOS_SIGNING == 'true' }}
+    if: ${{ github.repository == 'anomalyco/browse' && !cancelled() && needs.build-binaries.result == 'success' && vars.MACOS_SIGNING == 'true' }}
     runs-on: macos-26
     timeout-minutes: 20
     environment: ${{ needs.plan.outputs.dry_run != 'true' && 'release' || '' }}
@@ -546,7 +546,7 @@ jobs:
   sign-windows:
     name: Sign the Windows binaries (optional)
     needs: [plan, build-binaries]
-    if: ${{ !cancelled() && needs.build-binaries.result == 'success' && vars.WINDOWS_SIGNING == 'true' }}
+    if: ${{ github.repository == 'anomalyco/browse' && !cancelled() && needs.build-binaries.result == 'success' && vars.WINDOWS_SIGNING == 'true' }}
     runs-on: windows-2025
     timeout-minutes: 20
     environment: ${{ needs.plan.outputs.dry_run != 'true' && 'release' || '' }}
@@ -680,7 +680,7 @@ jobs:
     name: Publish to the release service
     needs: [plan, build, build-binaries, sign-macos, sign-windows, attest]
     if: >-
-      ${{ !cancelled() && needs.attest.result == 'success'
+      ${{ github.repository == 'anomalyco/browse' && !cancelled() && needs.attest.result == 'success'
       && (needs.sign-macos.result == 'success' || needs.sign-macos.result == 'skipped')
       && (needs.sign-windows.result == 'success' || needs.sign-windows.result == 'skipped') }}
     runs-on: ubuntu-24.04
@@ -727,7 +727,7 @@ jobs:
     name: Publish to npm
     needs: [plan, build, build-binaries, sign-macos, sign-windows, attest, publish-release-service]
     if: >-
-      ${{ !cancelled() && needs.attest.result == 'success'
+      ${{ github.repository == 'anomalyco/browse' && !cancelled() && needs.attest.result == 'success'
       && needs.publish-release-service.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -775,7 +775,7 @@ jobs:
   publish-cws:
     name: Publish to the Chrome Web Store
     needs: [plan, build, attest]
-    if: ${{ !cancelled() && needs.plan.outputs.channel == 'latest' && needs.attest.result == 'success' }}
+    if: ${{ github.repository == 'anomalyco/browse' && !cancelled() && needs.plan.outputs.channel == 'latest' && needs.attest.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     environment: ${{ needs.plan.outputs.dry_run != 'true' && 'release' || '' }}
@@ -826,7 +826,7 @@ jobs:
   publish-github-release:
     name: GitHub release
     needs: [plan, build, attest, publish-npm, publish-cws]
-    if: ${{ !cancelled() && needs.plan.outputs.channel == 'latest' && needs.publish-npm.result == 'success' && needs.publish-cws.result == 'success' }}
+    if: ${{ github.repository == 'anomalyco/browse' && !cancelled() && needs.plan.outputs.channel == 'latest' && needs.publish-npm.result == 'success' && needs.publish-cws.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     environment: ${{ needs.plan.outputs.dry_run != 'true' && 'release' || '' }}
@@ -863,7 +863,7 @@ jobs:
     name: Publish to the AUR (optional)
     needs: [plan, build-binaries, attest, publish-release-service, publish-github-release]
     if: >-
-      ${{ !cancelled() && needs.plan.outputs.channel == 'latest' && needs.attest.result == 'success'
+      ${{ github.repository == 'anomalyco/browse' && !cancelled() && needs.plan.outputs.channel == 'latest' && needs.attest.result == 'success'
       && needs.publish-release-service.result == 'success' && needs.publish-github-release.result == 'success'
       && (needs.plan.outputs.dry_run == 'true' || vars.AUR_PUBLISH == 'true') }}
     runs-on: ubuntu-24.04
@@ -923,7 +923,7 @@ jobs:
   push-release-to-dev:
     name: Release commit to dev
     needs: [plan, tag, publish-github-release]
-    if: ${{ !cancelled() && needs.plan.outputs.mode == 'stable' && needs.publish-github-release.result == 'success' }}
+    if: ${{ github.repository == 'anomalyco/browse' && !cancelled() && needs.plan.outputs.mode == 'stable' && needs.publish-github-release.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     environment: release
@@ -953,3 +953,30 @@ jobs:
         env:
           BROWSE_VERSION: ${{ needs.plan.outputs.version }}
           SHA: ${{ needs.tag.outputs.sha }}
+
+
+  # Fork-owned distribution: keep validated artifacts on GitHub Actions.
+  # No external release-service, npm, Chrome Web Store, AWS or tag credentials are used.
+  fork-artifacts:
+    name: Fork artifacts (GitHub only)
+    needs: [plan, build, build-binaries, attest]
+    if: ${{ github.repository == 'Yolol100/browse' && needs.attest.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Publish artifact access instructions
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          {
+            echo '### Browse fork-owned build'
+            echo ''
+            echo "Version: \`$VERSION\`"
+            echo "Artifacts: $RUN_URL"
+            echo ''
+            echo 'Download the build and binaries artifacts from this run.'
+            echo 'GitHub Actions retention applies. This is not a stable public release.'
+            echo 'No external release-service, npm, Chrome Web Store or signing endpoint was contacted.'
+          } >> "$GITHUB_STEP_SUMMARY"
