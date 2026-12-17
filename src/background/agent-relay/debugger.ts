@@ -167,6 +167,14 @@ export function createRelayDebugger(
           y: cdpParams.y,
           pressed: cdpParams.type === "mousePressed",
         })
+        if (cdpParams.type === "mouseReleased")
+          void PageScripts.send(tabId, { action: "cursor.click" })
+      } else if (
+        method === "Input.dispatchKeyEvent" &&
+        (cdpParams?.type === "keyDown" || cdpParams?.type === "char")
+      ) {
+        // Show typing activity without exposing the actual key or entered text.
+        void PageScripts.send(tabId, { action: "cursor.type" })
       }
       return result
     } catch (error) {

@@ -5,6 +5,8 @@ import path from "node:path"
 import { checkHostCall, createExecuteFiles, ExecuteRealm, sandboxModules } from "../src/execute-realm.ts"
 import { prepareExecuteFileOutputs } from "../src/execute-realm/file-roots.ts"
 
+// These fixtures exercise the private-file policy; use a restrictive umask regardless of host defaults.
+const previousUmask = process.umask(0o077)
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "browse-cdp-roots-"))
 let previousHome: string | undefined
 
@@ -17,6 +19,7 @@ afterAll(() => {
   if (previousHome === undefined) delete process.env.OPENCODE_BROWSER_HOME
   else process.env.OPENCODE_BROWSER_HOME = previousHome
   fs.rmSync(scratch, { recursive: true, force: true })
+  process.umask(previousUmask)
 })
 
 class CDPSession {

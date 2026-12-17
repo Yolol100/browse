@@ -97,3 +97,57 @@ test("clearing the status stops the script coming back", async () => {
   await settle()
   expect(injected).toEqual([])
 })
+
+test("human takeover pauses an agent command; idle resumes reads but side effects require explicit return", async () => {
+  const window = await stub.chrome.windows.create({ url: "https://user.example/", focused: true })
+  const userTabId = window.tabs[0]!.id
+  const agentTab = await stub.chrome.tabs.create({ windowId: window.id, url: "https://agent.example/", active: false })
+  const agentTabId = agentTab.id
+  expect((await command("debugger.attach", { tabId: agentTabId, agent: true })).error).toBeUndefined()
+  expect((await command("pageStatus.set", { tabId: agentTabId, status: { state: "running", owner: "session" } })).error).toBeUndefined()
+  await until(() => sent.some((item) => item.tabId === userTabId && (item.message as any).action === "user-activity.watch"))
+  const watch = sent.find((item) => item.tabId === userTabId && (item.message as any).action === "user-activity.watch")!.message as any
+  const sender = { tab: { id: userTabId, windowId: window.id } } as chrome.runtime.MessageSender
+
+  expect(relay.runtimeMessage({
+    action: "user.activity", token: watch.token, sequence: 1, kind: "keydown",
+  }, sender, () => {})).toBe(false)
+  await settle()
+
+  const readId = nextCommand++
+  socket().deliver({
+    id: readId,
+    method: "debugger.sendCommand",
+    params: { tabId: agentTabId, method: "DOM.getDocument", params: {} },
+  })
+  await settle()
+  expect(socket().received.some((message) => message.id === readId)).toBe(false)
+  expect(relay.runtimeMessage({
+    action: "user.idle", token: watch.token, sequence: 2,
+  }, sender, () => {})).toBe(false)
+  await until(() => socket().received.some((message) => message.id === readId))
+  expect(socket().received.find((message) => message.id === readId)?.error).toBeUndefined()
+
+  // A new user action pauses again; side-effecting input must not resume merely because the user goes idle.
+  expect(relay.runtimeMessage({
+    action: "user.activity", token: watch.token, sequence: 3, kind: "pointerdown",
+  }, sender, () => {})).toBe(false)
+  await settle()
+  const inputId = nextCommand++
+  socket().deliver({
+    id: inputId,
+    method: "debugger.sendCommand",
+    params: { tabId: agentTabId, method: "Input.dispatchMouseEvent", params: { type: "mousePressed", x: 10, y: 10 } },
+  })
+  await settle()
+  expect(socket().received.some((message) => message.id === inputId)).toBe(false)
+  expect(relay.runtimeMessage({
+    action: "user.idle", token: watch.token, sequence: 4,
+  }, sender, () => {})).toBe(false)
+  await settle()
+  expect(socket().received.some((message) => message.id === inputId)).toBe(false)
+
+  expect(relay.returnControl(window.id)).toBe(true)
+  await until(() => socket().received.some((message) => message.id === inputId))
+  expect(socket().received.find((message) => message.id === inputId)?.error).toBeUndefined()
+})

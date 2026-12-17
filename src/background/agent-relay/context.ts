@@ -41,6 +41,8 @@ export type RelayContext = {
   readonly relayTabs: Set<number>
   readonly pageStatuses: Map<number, PageStatus>
   readonly badges: Map<number, AgentBadge>
+  /** Recent agent-dispatched input, used to distinguish CDP input from real human interaction events. */
+  readonly agentInputUntil: Map<number, number>
   /** Sockets whose relay proved it holds this browser's token; nothing else is obeyed. */
   readonly trusted: WeakSet<WebSocket>
   /** Pairing state read by relaySnapshot() and diagnostics(), updated by handshake.ts. */
@@ -77,6 +79,7 @@ export const initialRelayState = () => ({
   relayTabs: new Set<number>(),
   pageStatuses: new Map<number, PageStatus>(),
   badges: new Map<number, AgentBadge>(),
+  agentInputUntil: new Map<number, number>(),
   trusted: new WeakSet<WebSocket>(),
   pairing: {
     source: "none" as PairingSource,

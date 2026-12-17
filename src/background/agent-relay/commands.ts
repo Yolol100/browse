@@ -11,6 +11,7 @@ import { AgentGroups } from "./groups"
 import type { NetQuiet } from "./net-quiet"
 import { AgentWindow } from "./window"
 import { DebuggerHub } from "../debugger-hub"
+import * as UserControl from "../user-control"
 import { HandoffNotice } from "../handoff-notice"
 import { PageScripts } from "../page-scripts"
 import { TabCleanup } from "../tab-cleanup"
@@ -122,6 +123,8 @@ export function createRelayCommands(
     readonly ungroup: (tabId: number, options?: { finished?: boolean; released?: boolean }) => Promise<void>
     /** True for the first `tabs.ungroup` after a debugging-bar cancel of a tab an agent opened: it must stay as it is. */
     readonly consumeCanceledUngroup: (tabId: number) => boolean
+    readonly watchUserActivity: (tabId: number) => void
+    readonly userActivityFinished: (tabId: number) => void
     readonly netQuiet: NetQuiet
   },
 ) {
@@ -198,15 +201,52 @@ export function createRelayCommands(
         else await ops.ungroup(tabId, { finished: true })
         return {}
       }
-      case "debugger.sendCommand":
-        TabCleanup.touchForCommand(number(params, "tabId"), params?.method)
+      case "debugger.sendCommand": {
+        const tabId = number(params, "tabId")
+        const method = typeof params?.method === "string" ? params.method : ""
+        TabCleanup.touchForCommand(tabId, method)
+        // Keep the current command boundary intact: an in-flight CDP command may finish, but the next one waits
+        // until the user has been idle in the active browser tab for the quiet window.
+        await UserControl.waitUntilResumed(tabId, UserControl.canAutoResumeCommand(method))
+        // Mark only after the wait: the command's own trusted input events must not be mistaken for a human.
+        if (method === "Page.bringToFront") {
+          const tab = await chrome.tabs.get(tabId).catch(() => undefined)
+          if (tab?.windowId !== undefined) UserControl.markProgrammaticFocus(tab.windowId)
+        }
+        if (method.startsWith("Input.")) ctx.agentInputUntil.set(tabId, Date.now() + 250)
         return ops.sendCommand(params)
+      }
       case "tabs.create": {
         // In the background of the user's window (or the agents' own unfocused window, by setting), never in front
         // of the user's tabs.
         const url = typeof params?.url === "string" ? params.url : "about:blank"
         const active = params?.active === true
         const keepOpen = params?.keepOpen === true
+        if (active) {
+          // Activating a newly created tab is a visible action; never do it while a person owns any browser tab.
+          const existingTabs = await chrome.tabs.query({}).catch(() => [])
+          for (const existing of existingTabs) {
+            if (existing.id !== undefined && UserControl.isPaused(existing.id))
+              await UserControl.waitUntilResumed(existing.id, false)
+          }
+          const targetWindows = new Set<number>()
+          if (typeof params?.beside === "number") {
+            const beside = await chrome.tabs.get(params.beside).catch(() => undefined)
+            if (beside?.windowId !== undefined) targetWindows.add(beside.windowId)
+          }
+          if (Array.isArray(params?.follow)) {
+            const followed = await chrome.tabs.query({}).catch(() => [])
+            for (const tab of followed) {
+              if (tab.id !== undefined && params.follow.includes(tab.id) && tab.windowId !== undefined)
+                targetWindows.add(tab.windowId)
+            }
+          }
+          if (!targetWindows.size && params?.newWindow !== true) {
+            const focused = await chrome.windows.getLastFocused({ windowTypes: ["normal"] }).catch(() => undefined)
+            if (focused?.id !== undefined) targetWindows.add(focused.id)
+          }
+          for (const windowId of targetWindows) UserControl.markProgrammaticFocus(windowId)
+        }
         ctx.log.add("tabs.create.start", { blank: url === "about:blank", active })
         const deadline = Date.now() + CREATE_BUDGET_MS
         const creating = await TabCleanup.beginCreate(url, keepOpen)
@@ -332,6 +372,7 @@ export function createRelayCommands(
         if (!page) throw new Error("Invalid page status")
         const wasWaiting = ctx.pageStatuses.get(tabId)?.state === "waiting"
         ctx.pageStatuses.set(tabId, page)
+        if (page.state === "running") ops.watchUserActivity(tabId)
         // An execute starting or ending counts as use, so idle time runs from the end of the last one.
         TabCleanup.touch(tabId)
         ctx.notify()
@@ -345,6 +386,8 @@ export function createRelayCommands(
         const tabId = number(params, "tabId")
         const wasWaiting = ctx.pageStatuses.get(tabId)?.state === "waiting"
         ctx.pageStatuses.delete(tabId)
+        UserControl.resume(tabId)
+        ops.userActivityFinished(tabId)
         if (wasWaiting) void AgentGroups.settleTab(tabId)
         ctx.notify()
         await deliverPageStatus(tabId)

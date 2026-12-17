@@ -55,6 +55,7 @@ import { HandoffNotice } from "./handoff-notice"
 import { PageScripts } from "./page-scripts"
 import { TabCleanup } from "./tab-cleanup"
 import { ToolbarNotice } from "./toolbar-notice"
+import * as UserControl from "./user-control"
 
 export type { AgentBadge }
 
@@ -83,6 +84,9 @@ export function createAgentRelay(input: { changed: (state: AgentRelayState) => v
     badgesChanged: input.badgesChanged,
     forget: (tabId: number) => {
       netQuiet.forget(tabId)
+      const userWatch = UserControl.forget(tabId)
+      if (userWatch) void PageScripts.stopUserActivity(tabId, userWatch.token)
+      ctx.agentInputUntil.delete(tabId)
       const known = ctx.relayTabs.delete(tabId)
       ctx.pageStatuses.delete(tabId)
       void HandoffNotice.clear(tabId)
@@ -195,6 +199,132 @@ export function createAgentRelay(input: { changed: (state: AgentRelayState) => v
   }
 
   const grouping = createRelayGrouping(ctx)
+  const pausedByWindow = new Map<number, Set<number>>()
+  const sourceTabByWindow = new Map<number, number>()
+  const userActivityEpochByWindow = new Map<number, number>()
+
+  /** A real user interaction pauses every running agent tab in that Chrome window at its next CDP command. */
+  const pauseWindow = async (windowId: number, sourceTabId: number | undefined, kind: string) => {
+    userActivityEpochByWindow.set(windowId, (userActivityEpochByWindow.get(windowId) ?? 0) + 1)
+    const running = Array.from(ctx.pageStatuses.entries()).filter(([, status]) => status.state === "running")
+    let paused = pausedByWindow.get(windowId)
+    for (const [tabId] of running) {
+      const tab = await chrome.tabs.get(tabId).catch(() => undefined)
+      if (tab?.windowId !== windowId) continue
+      if (!UserControl.pause(tabId)) continue
+      paused ??= new Set<number>()
+      paused.add(tabId)
+      ctx.badges.set(tabId, { text: "WAIT", title: "You have control. Click Browse to return control after a sensitive action is paused." })
+      ctx.log.add("user.takeover", { tabId, ...(sourceTabId === undefined ? {} : { sourceTabId }), kind })
+    }
+    if (paused?.size) {
+      pausedByWindow.set(windowId, paused)
+      if (sourceTabId !== undefined) {
+        sourceTabByWindow.set(windowId, sourceTabId)
+        ctx.badges.set(sourceTabId, { text: "WAIT", title: "You are in control. Click Browse to return control to the agent." })
+      }
+    }
+    if (paused?.size) ctx.badgesChanged()
+    return Boolean(paused?.size)
+  }
+
+  /** Resume safe reads after an idle interval; active tabs and actions with side effects need explicit return control. */
+  const resumeWindow = async (windowId: number, sourceTabId: number, force = false) => {
+    const paused = pausedByWindow.get(windowId)
+    if (!paused) return
+    const activityEpoch = userActivityEpochByWindow.get(windowId) ?? 0
+    const remaining = new Set<number>()
+    for (const tabId of paused) {
+      if ((userActivityEpochByWindow.get(windowId) ?? 0) !== activityEpoch) return
+      const tab = await chrome.tabs.get(tabId).catch(() => undefined)
+      if (!force && tab?.active) {
+        remaining.add(tabId)
+        continue
+      }
+      const resumed = force
+        ? UserControl.resume(tabId) || !UserControl.isPaused(tabId)
+        : UserControl.resumeIfSafe(tabId) || !UserControl.isPaused(tabId)
+      if (!resumed) {
+        remaining.add(tabId)
+        ctx.badges.set(tabId, {
+          text: "WAIT",
+          title: "A browser action is waiting. Click Browse in this window to return control safely.",
+        })
+        continue
+      }
+      const status = ctx.pageStatuses.get(tabId)
+      if (status?.state === "running") {
+        ctx.badges.set(tabId, { text: "RUN", title: "browse is running a script. Click to stop it and take this tab back." })
+      } else {
+        ctx.badges.delete(tabId)
+      }
+      ctx.log.add(force ? "user.control.returned.explicit" : "user.control.returned", { tabId, sourceTabId })
+    }
+    if ((userActivityEpochByWindow.get(windowId) ?? 0) !== activityEpoch) return
+    if (remaining.size) {
+      pausedByWindow.set(windowId, remaining)
+      const sourceTab = sourceTabByWindow.get(windowId)
+      if (sourceTab !== undefined) {
+        ctx.badges.set(sourceTab, { text: "WAIT", title: "You are in control. Click Browse to return control to the agent." })
+      }
+    } else {
+      pausedByWindow.delete(windowId)
+      const sourceTab = sourceTabByWindow.get(windowId)
+      sourceTabByWindow.delete(windowId)
+      if (sourceTab !== undefined && !paused.has(sourceTab)) ctx.badges.delete(sourceTab)
+    }
+    ctx.badgesChanged()
+  }
+
+  const returnControl = (windowId: number): boolean => {
+    const paused = pausedByWindow.get(windowId)
+    if (!paused?.size) return false
+    const sourceTabId = sourceTabByWindow.get(windowId) ?? [...paused][0]!
+    void resumeWindow(windowId, sourceTabId, true).catch((error: unknown) => {
+      ctx.log.add("user.control.return.error", { windowId, error: text(error) })
+    })
+    return true
+  }
+
+  const watchUserTab = async (tabId: number, windowId: number, pauseOnStart: boolean) => {
+    const watch = UserControl.beginWatch(windowId, tabId)
+    if (watch.previous) void PageScripts.stopUserActivity(watch.previous.tabId, watch.previous.token)
+    await PageScripts.watchUserActivity(tabId, watch.token, pauseOnStart)
+  }
+
+  const watchActiveAgentTab = async (tabId: number) => {
+    const agentTab = await chrome.tabs.get(tabId).catch(() => undefined)
+    if (agentTab?.windowId === undefined) return
+    const [activeTab] = await chrome.tabs.query({ active: true, windowId: agentTab.windowId }).catch(() => [])
+    if (activeTab?.id !== undefined) await watchUserTab(activeTab.id, agentTab.windowId, false)
+  }
+
+  const stopWatchIfNoRunning = async (windowId: number, sourceTabId: number) => {
+    const remaining = Array.from(ctx.pageStatuses.entries()).filter(([, status]) => status.state === "running")
+    for (const [id] of remaining) {
+      const other = await chrome.tabs.get(id).catch(() => undefined)
+      if (other?.windowId === windowId) return
+    }
+    void resumeWindow(windowId, sourceTabId, true)
+    const watch = UserControl.endWatch(windowId)
+    if (watch) void PageScripts.stopUserActivity(watch.tabId, watch.token)
+  }
+
+  const userActivityFinished = async (tabId: number) => {
+    const tab = await chrome.tabs.get(tabId).catch(() => undefined)
+    if (tab?.windowId === undefined) return
+    const paused = pausedByWindow.get(tab.windowId)
+    paused?.delete(tabId)
+    if (paused && paused.size === 0) pausedByWindow.delete(tab.windowId)
+    await stopWatchIfNoRunning(tab.windowId, tabId)
+  }
+
+  const onUserTabActivated = async (tabId: number, windowId: number, kind: string) => {
+    if (UserControl.isProgrammaticFocus(windowId)) return
+    const hasRunning = await pauseWindow(windowId, tabId, kind)
+    if (hasRunning) await watchUserTab(tabId, windowId, true)
+  }
+
   const debuggerOps = createRelayDebugger(ctx)
   const discovery = createRelayDiscovery(ctx)
   const handshake = createRelayHandshake(ctx, {
@@ -221,6 +351,8 @@ export function createAgentRelay(input: { changed: (state: AgentRelayState) => v
     group: grouping.group,
     ungroup: grouping.ungroup,
     consumeCanceledUngroup: (tabId) => canceledAgentTabs.delete(tabId),
+    watchUserActivity: (tabId) => { void watchActiveAgentTab(tabId) },
+    userActivityFinished: (tabId) => { void userActivityFinished(tabId) },
     netQuiet,
   })
 
@@ -406,6 +538,18 @@ export function createAgentRelay(input: { changed: (state: AgentRelayState) => v
     if (change.url && ctx.relayTabs.has(tabId)) void grouping.renameForPage(tabId, change.url)
     if (change.groupId !== undefined) grouping.recountShared()
   })
+  // Tab activation and window focus are explicit browser-level signals; page input covers takeover within the active tab.
+  chrome.tabs.onActivated.addListener(({ tabId, windowId }) => {
+    void onUserTabActivated(tabId, windowId, "tab-activated").catch((error: unknown) => {
+      ctx.log.add("user.activity.error", { tabId, error: text(error) })
+    })
+  })
+  chrome.windows.onFocusChanged.addListener((windowId) => {
+    if (windowId === chrome.windows.WINDOW_ID_NONE || UserControl.isProgrammaticFocus(windowId)) return
+    void chrome.tabs.query({ active: true, windowId }).then(async ([tab]) => {
+      if (tab?.id !== undefined) await onUserTabActivated(tab.id, windowId, "window-focused")
+    }).catch((error: unknown) => ctx.log.add("user.activity.error", { windowId, error: text(error) }))
+  })
   chrome.tabs.onAttached.addListener(() => grouping.recountShared())
   chrome.tabGroups.onRemoved.addListener(grouping.onGroupRemoved)
   // Group ids don't survive a browser restart.
@@ -423,6 +567,13 @@ export function createAgentRelay(input: { changed: (state: AgentRelayState) => v
     canceledAgentTabs.delete(tabId)
     if (ctx.relayTabs.has(tabId)) ctx.log.add("tab.removed", { tabId })
     ctx.forget(tabId)
+    for (const [windowId, paused] of pausedByWindow) {
+      if (sourceTabByWindow.get(windowId) === tabId) sourceTabByWindow.delete(windowId)
+      if (paused.delete(tabId)) {
+        if (paused.size === 0) pausedByWindow.delete(windowId)
+        void stopWatchIfNoRunning(windowId, tabId)
+      }
+    }
     pending.onTabClosed(tabId)
     if (ctx.badges.delete(tabId)) ctx.badgesChanged()
     ctx.send({ method: "tabs.removed", params: { tabId } })
@@ -464,6 +615,8 @@ export function createAgentRelay(input: { changed: (state: AgentRelayState) => v
     state: () => relaySnapshot(ctx),
     /** The toolbar badge for a tab: a click waiting for the relay says so until it goes, or is taken back. */
     badge: (tabId: number) => pending.badge(tabId) ?? ctx.badges.get(tabId),
+    /** Clicking Browse in a window with paused work is an explicit hand-back to the agent. */
+    returnControl: (windowId: number) => returnControl(windowId),
     /** The user lets agents use this tab, or stops them (the toolbar button); toggles. */
     async attachTab(tabId: number) {
       ctx.log.add("attach.requested", { tabId, connected: !!ctx.open() })
@@ -531,6 +684,22 @@ export function createAgentRelay(input: { changed: (state: AgentRelayState) => v
         if (typeof tabId === "number" && typeof message.handoffId === "string") {
           ctx.log.add("handoff.completed", { tabId, from: "page" })
           ctx.send({ method: "handoff.completed", params: { tabId, handoffId: message.handoffId } })
+        }
+        return false
+      }
+      if (message.action === "user.activity" || message.action === "user.idle") {
+        const windowId = sender.tab?.windowId
+        const token = typeof message.token === "string" ? message.token : undefined
+        const sequence = typeof message.sequence === "number" ? message.sequence : undefined
+        if (typeof tabId !== "number" || typeof windowId !== "number" || !token || sequence === undefined ||
+          !UserControl.acceptActivitySequence(windowId, tabId, token, sequence)) return false
+        if (message.action === "user.activity") {
+          const agentInputUntil = ctx.agentInputUntil.get(tabId) ?? 0
+          if (agentInputUntil > Date.now()) return false
+          const kind = typeof message.kind === "string" ? message.kind.slice(0, 40) : "input"
+          void pauseWindow(windowId, tabId, kind)
+        } else {
+          void resumeWindow(windowId, tabId)
         }
         return false
       }
