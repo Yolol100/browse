@@ -19,6 +19,7 @@ chrome.action.onClicked.addListener((tab) => {
   // show the onboarding page, which says what to do, instead of queueing it silently.
   const { status } = agents.state()
   if (status === "unpaired" || status === "untrusted" || status === "incompatible") return void openOnboarding()
+  if (tab.windowId !== undefined && agents.returnControl(tab.windowId)) return
   if (tab.id !== undefined) agents.attachTab(tab.id)
 })
 
@@ -27,7 +28,15 @@ declare const __OPENCODE_BROWSER_TEST_HOOKS__: boolean
 // this worker's DevTools target, as CDP can't click browser UI. Pages can't reach the worker's globals, and other
 // builds compile this out.
 if (__OPENCODE_BROWSER_TEST_HOOKS__)
-  Object.assign(globalThis, { __opencodeBrowserTest: { toolbarClick: (tabId: number) => agents.attachTab(tabId) } })
+  Object.assign(globalThis, {
+    __opencodeBrowserTest: {
+      toolbarClick: async (tabId: number) => {
+        const tab = await chrome.tabs.get(tabId).catch(() => undefined)
+        if (tab?.windowId !== undefined && agents.returnControl(tab.windowId)) return
+        return agents.attachTab(tabId)
+      },
+    },
+  })
 
 chrome.runtime.onConnect.addListener((port) => {
   // Only this extension's own pages may drive the relay: a content script in a page shares our extension id, but its
@@ -134,7 +143,11 @@ async function updateBadges(tabs?: chrome.tabs.Tab[]) {
         .setBadgeBackgroundColor({ tabId: tab.id, color: BADGE_COLORS[badge?.text ?? ""] ?? BADGE_COLORS.default })
         .catch(() => undefined)
       if (badge) {
-        await chrome.action.setIcon({ tabId: tab.id, imageData: activeCursorIcon() }).catch(() => undefined)
+        try {
+          await chrome.action.setIcon({ tabId: tab.id, imageData: activeCursorIcon() })
+        } catch {
+          // Keep the manifest icon if this Chrome build cannot render an ImageData action icon.
+        }
       } else {
         await chrome.action.setIcon({ tabId: tab.id, path: { 16: "icons/icon-16.png", 32: "icons/icon-32.png" } }).catch(() => undefined)
       }

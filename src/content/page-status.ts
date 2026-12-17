@@ -29,6 +29,10 @@ let clickTimer: ReturnType<typeof setTimeout> | undefined
 /** The blue edge around the page while the card shows: a plain fixed element, not in the top layer. */
 let edge: HTMLElement | undefined
 let observer: MutationObserver | undefined
+let userActivityToken: string | undefined
+let userActivityTimer: ReturnType<typeof setTimeout> | undefined
+let lastUserActivitySent = 0
+let userActivitySequence = 0
 
 // The background injects again after navigations; a document that already has the script keeps the first copy.
 if (!(globalThis as Loaded).__opencodeBrowserPageStatus) {
@@ -64,6 +68,14 @@ if (!(globalThis as Loaded).__opencodeBrowserPageStatus) {
       showTyping()
       return
     }
+    if (message.action === "user-activity.watch" && "token" in message && typeof message.token === "string") {
+      watchUserActivity(message.token, "pauseOnStart" in message && message.pauseOnStart === true)
+      return
+    }
+    if (message.action === "user-activity.stop" && "token" in message && typeof message.token === "string") {
+      stopUserActivity(message.token)
+      return
+    }
     if (message.action === "page-status.clear") return clear()
     const status = "status" in message ? pageStatusFromJson(message.status) : undefined
     if (message.action !== "page-status.set" || !status) return
@@ -72,6 +84,71 @@ if (!(globalThis as Loaded).__opencodeBrowserPageStatus) {
     render()
   })
   void chrome.runtime.sendMessage({ action: "page-status.ready" }).catch(() => undefined)
+}
+
+const USER_IDLE_MS = 5_000
+const USER_ACTIVITY_EVENTS = ["pointerdown", "pointermove", "keydown", "wheel", "touchstart"] as const
+
+function sendUserActivity(action: "user.activity" | "user.idle", kind?: string) {
+  if (!userActivityToken) return
+  void chrome.runtime.sendMessage({
+    action,
+    token: userActivityToken,
+    sequence: userActivitySequence,
+    ...(kind ? { kind } : {}),
+  }).catch(() => undefined)
+}
+
+function scheduleUserIdle() {
+  if (userActivityTimer) clearTimeout(userActivityTimer)
+  const sequence = userActivitySequence
+  userActivityTimer = setTimeout(() => {
+    userActivityTimer = undefined
+    if (userActivitySequence === sequence) sendUserActivity("user.idle")
+  }, USER_IDLE_MS)
+}
+
+function onTrustedUserActivity(event: Event) {
+  if (!event.isTrusted || waiting() || !userActivityToken) return
+  if (host && event.composedPath().includes(host)) return
+  userActivitySequence += 1
+  const now = Date.now()
+  if (now - lastUserActivitySent >= 750) {
+    lastUserActivitySent = now
+    sendUserActivity("user.activity", event.type)
+  }
+  scheduleUserIdle()
+}
+
+function watchUserActivity(token: string, pauseOnStart: boolean) {
+  if (userActivityToken === token) {
+    if (pauseOnStart) {
+      userActivitySequence += 1
+      lastUserActivitySent = Date.now()
+      sendUserActivity("user.activity", "tab-activated")
+      scheduleUserIdle()
+    }
+    return
+  }
+  stopUserActivity(userActivityToken)
+  userActivityToken = token
+  lastUserActivitySent = 0
+  userActivitySequence = Date.now() * 1_000
+  for (const type of USER_ACTIVITY_EVENTS) document.addEventListener(type, onTrustedUserActivity, true)
+  if (pauseOnStart) {
+    userActivitySequence += 1
+    lastUserActivitySent = Date.now()
+    sendUserActivity("user.activity", "tab-activated")
+    scheduleUserIdle()
+  }
+}
+
+function stopUserActivity(token: string | undefined) {
+  if (!token || userActivityToken !== token) return
+  for (const type of USER_ACTIVITY_EVENTS) document.removeEventListener(type, onTrustedUserActivity, true)
+  if (userActivityTimer) clearTimeout(userActivityTimer)
+  userActivityTimer = undefined
+  userActivityToken = undefined
 }
 
 // A recorded tab never shows the card (the background sends it without one, and a notification instead).

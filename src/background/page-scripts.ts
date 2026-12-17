@@ -7,6 +7,7 @@ import { DebuggerHub } from "./debugger-hub"
 // user visits. Injecting twice is harmless; the script keeps its first copy in a document.
 
 const FILE = "content.js"
+const userActivityWatches = new Map<number, { token: string; pauseOnStart: boolean }>()
 
 /** Injects the page-status script into the tab's top frame; restricted pages (chrome://, the Web Store) refuse it. */
 async function inject(tabId: number) {
@@ -29,6 +30,19 @@ export async function send(tabId: number, message: object) {
   }
 }
 
+/** Watches only the currently active page while an agent is running in its window; no page contents are read. */
+export async function watchUserActivity(tabId: number, token: string, pauseOnStart = false) {
+  userActivityWatches.set(tabId, { token, pauseOnStart })
+  await send(tabId, { action: "user-activity.watch", token, pauseOnStart })
+}
+
+export async function stopUserActivity(tabId: number, token?: string) {
+  const current = userActivityWatches.get(tabId)
+  if (current === undefined || (token !== undefined && current.token !== token)) return
+  userActivityWatches.delete(tabId)
+  await chrome.tabs.sendMessage(tabId, { action: "user-activity.stop", token: current.token }).catch(() => undefined)
+}
+
 /** Tabs whose page still has a status agents depend on, even when the debugger isn't attached to them. */
 let busy: (tabId: number) => boolean = () => false
 
@@ -45,5 +59,13 @@ export function keepWhileBusy(check: (tabId: number) => boolean) {
 // "complete" too.
 chrome.tabs.onUpdated.addListener((tabId, change) => {
   if (change.status !== "loading" && change.status !== "complete") return
-  if (DebuggerHub.attachedTabs().includes(tabId) || busy(tabId)) void inject(tabId)
+  if (DebuggerHub.attachedTabs().includes(tabId) || busy(tabId) || userActivityWatches.has(tabId)) {
+    void inject(tabId).then(() => {
+      const watch = userActivityWatches.get(tabId)
+      if (change.status === "complete" && watch) {
+        void chrome.tabs.sendMessage(tabId, { action: "user-activity.watch", ...watch }).catch(() => undefined)
+      }
+    })
+  }
 })
+chrome.tabs.onRemoved.addListener((tabId) => userActivityWatches.delete(tabId))

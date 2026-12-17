@@ -6,7 +6,7 @@ import { installChrome, type StubEvent } from "../chrome-stub"
 // own, because it installs DOM globals the other files must not see.
 
 type Listener = (event: FakeEvent) => void
-type FakeEvent = { type: string; target?: unknown; isTrusted?: boolean; newState?: string }
+type FakeEvent = { type: string; target?: unknown; isTrusted?: boolean; newState?: string; composedPath?: () => unknown[] }
 
 class FakeEventTarget {
   private readonly listeners = new Map<string, Listener[]>()
@@ -17,7 +17,8 @@ class FakeEventTarget {
     this.listeners.set(type, (this.listeners.get(type) ?? []).filter((other) => other !== listener))
   }
   dispatchEvent(event: FakeEvent) {
-    for (const listener of this.listeners.get(event.type) ?? []) listener({ target: this, ...event })
+    for (const listener of this.listeners.get(event.type) ?? [])
+      listener({ target: this, composedPath: () => [this], ...event })
   }
 }
 
@@ -273,6 +274,55 @@ beforeEach(() => {
   sent.length = 0
   failSend = false
   now += 1_000
+})
+
+describe("user activity takeover signals", () => {
+  test("only trusted human input emits a minimal activity signal and stop removes the listeners", async () => {
+    tell({ action: "user-activity.watch", token: "window-1-watch-1" })
+    document.dispatchEvent({ type: "pointerdown", isTrusted: false })
+    expect(sent).toEqual([])
+
+    document.dispatchEvent({ type: "pointerdown", isTrusted: true })
+    expect(sent).toHaveLength(1)
+    expect(sent[0]).toMatchObject({
+      action: "user.activity",
+      token: "window-1-watch-1",
+      kind: "pointerdown",
+    })
+    expect(Object.keys(sent[0]!).sort()).toEqual(["action", "kind", "sequence", "token"])
+    expect(sent[0]!.sequence).toBeGreaterThan(0)
+
+    tell({ action: "user-activity.stop", token: "stale-token" })
+    await new Promise((resolve) => setTimeout(resolve, 800))
+    document.dispatchEvent({ type: "keydown", isTrusted: true })
+    expect(sent).toHaveLength(2)
+
+    tell({ action: "user-activity.stop", token: "window-1-watch-1" })
+    document.dispatchEvent({ type: "keydown", isTrusted: true })
+    expect(sent).toHaveLength(2)
+  })
+
+  test("tab activation sends a pause signal immediately and emits idle only after the quiet window", async () => {
+    tell({ action: "user-activity.watch", token: "window-2-watch-1" })
+    tell({ action: "user-activity.watch", token: "window-2-watch-1", pauseOnStart: true })
+    const activity = sent.filter((message) => message.action === "user.activity")
+    expect(activity).toHaveLength(1)
+    expect(activity[0]).toMatchObject({
+      action: "user.activity",
+      token: "window-2-watch-1",
+      kind: "tab-activated",
+    })
+    expect(activity[0]!.sequence).toBeGreaterThan(0)
+    await new Promise((resolve) => setTimeout(resolve, 5_100))
+    const idle = sent.filter((message) => message.action === "user.idle")
+    expect(idle).toHaveLength(1)
+    expect(idle[0]).toMatchObject({
+      action: "user.idle",
+      token: "window-2-watch-1",
+      sequence: activity[0]!.sequence,
+    })
+    tell({ action: "user-activity.stop", token: "window-2-watch-1" })
+  }, 8_000)
 })
 
 describe("handoff card", () => {
